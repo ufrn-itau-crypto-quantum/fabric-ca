@@ -23,6 +23,7 @@ import (
 
 	"github.com/hyperledger/fabric-lib-go/bccsp"
 	"github.com/hyperledger/fabric-lib-go/bccsp/composite"
+	"github.com/hyperledger/fabric-lib-go/bccsp/falcon"
 	"github.com/hyperledger/fabric-lib-go/bccsp/slhdsa"
 )
 
@@ -154,6 +155,8 @@ func (ks *fileBasedKeyStore) GetKey(ski []byte) (bccsp.Key, error) {
 			return &compositePrivateKey{k}, nil
 		case *slhdsa.PrivateKey:
 			return &slhdsaPrivateKey{k}, nil
+		case *falcon.PrivateKey:
+			return &falconPrivateKey{k}, nil
 		case *rsa.PrivateKey:
 			return &rsaPrivateKey{k}, nil
 		default:
@@ -177,6 +180,8 @@ func (ks *fileBasedKeyStore) GetKey(ski []byte) (bccsp.Key, error) {
 			return &compositePublicKey{k}, nil
 		case *slhdsa.PublicKey:
 			return &slhdsaPublicKey{k}, nil
+		case *falcon.PublicKey:
+			return &falconPublicKey{k}, nil
 		case *rsa.PublicKey:
 			return &rsaPublicKey{k}, nil
 		default:
@@ -258,6 +263,18 @@ func (ks *fileBasedKeyStore) StoreKey(k bccsp.Key) (err error) {
 			return fmt.Errorf("failed storing SLH-DSA public key [%s]", err)
 		}
 
+	case *falconPrivateKey:
+		err = ks.storePrivateKey(hex.EncodeToString(k.SKI()), kk.privKey)
+		if err != nil {
+			return fmt.Errorf("failed storing Falcon private key [%s]", err)
+		}
+
+	case *falconPublicKey:
+		err = ks.storePublicKey(hex.EncodeToString(k.SKI()), kk.pubKey)
+		if err != nil {
+			return fmt.Errorf("failed storing Falcon public key [%s]", err)
+		}
+
 	case *rsaPrivateKey:
 
 		err = ks.storePrivateKey(hex.EncodeToString(k.SKI()), kk.privKey)
@@ -322,6 +339,8 @@ func (ks *fileBasedKeyStore) searchKeystoreForSKI(ski []byte) (k bccsp.Key, err 
 			k = &compositePrivateKey{kk}
 		case *slhdsa.PrivateKey:
 			k = &slhdsaPrivateKey{kk}
+		case *falcon.PrivateKey:
+			k = &falconPrivateKey{kk}
 		case *rsa.PrivateKey:
 			k = &rsaPrivateKey{kk}
 		default:

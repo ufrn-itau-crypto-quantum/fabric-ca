@@ -1,0 +1,4 @@
+Name: liboqs-go
+Description: Go bindings for liboqs, resolved through the liboqs pkg-config file
+Version: 0.16.0
+Requires: liboqs

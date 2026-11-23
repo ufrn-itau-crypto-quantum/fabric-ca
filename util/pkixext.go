@@ -34,7 +34,7 @@ func IsExternalKeyRequest(kr *csr.KeyRequest) bool {
 	if kr == nil {
 		return false
 	}
-	if kr.Algo() == AlgoComposite {
+	if kr.Algo() == AlgoComposite || IsFalconKeyRequest(kr) {
 		return true
 	}
 	_, _, err := slhdsaKeyRequest(kr)

@@ -18,6 +18,7 @@ import (
 
 	"github.com/hyperledger/fabric-lib-go/bccsp"
 	"github.com/hyperledger/fabric-lib-go/bccsp/composite"
+	"github.com/hyperledger/fabric-lib-go/bccsp/falcon"
 	"github.com/hyperledger/fabric-lib-go/bccsp/slhdsa"
 )
 
@@ -252,6 +253,16 @@ func (ki *x509PublicKeyImportOptsKeyImporter) KeyImport(raw interface{}, opts bc
 		return ki.bccsp.KeyImporters[reflect.TypeOf(&bccsp.SLHDSAGoPublicKeyImportOpts{})].KeyImport(
 			slhdsaPub,
 			&bccsp.SLHDSAGoPublicKeyImportOpts{Temporary: opts.Ephemeral()})
+	}
+
+	if falcon.IsPKIXPublicKey(x509Cert.RawSubjectPublicKeyInfo) {
+		falconPub, err := falcon.ParsePKIXPublicKey(x509Cert.RawSubjectPublicKeyInfo)
+		if err != nil {
+			return nil, fmt.Errorf("Invalid Falcon public key in certificate [%s]", err)
+		}
+		return ki.bccsp.KeyImporters[reflect.TypeOf(&bccsp.FalconGoPublicKeyImportOpts{})].KeyImport(
+			falconPub,
+			&bccsp.FalconGoPublicKeyImportOpts{Temporary: opts.Ephemeral()})
 	}
 
 	pk := x509Cert.PublicKey

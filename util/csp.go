@@ -154,6 +154,8 @@ func getBCCSPKeyOpts(kr *csr.KeyRequest, ephemeral bool) (opts bccsp.KeyGenOpts,
 		}
 	case AlgoComposite:
 		return compositeKeyGenOpts(kr, ephemeral)
+	case AlgoFalcon, AlgoFalconPadded:
+		return falconKeyGenOpts(kr, ephemeral)
 	default:
 		if strings.HasPrefix(kr.Algo(), AlgoSLHDSAPrefix) || strings.HasPrefix(kr.Algo(), AlgoCompositeSLHDSAPrefix) {
 			return slhdsaKeyGenOpts(kr, ephemeral)
