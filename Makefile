@@ -34,6 +34,8 @@ GO_VER ?= $(shell go list -m toolchain | cut -c13-)
 # image build (see images/fabric-ca/Dockerfile).
 BUILD_GO_TAGS ?= pkcs11
 GO_IMAGE ?= golang:$(GO_VER)
+# Image that provides liboqs to the image build (see images/fabric-ca/Dockerfile).
+LIBOQS_IMAGE ?= liboqs:0.16.0
 UBUNTU_VER ?= 22.04
 DEBIAN_VER ?= stretch
 BASE_VERSION ?= v1.5.21
@@ -121,6 +123,7 @@ build/image/fabric-ca/$(DUMMY):
 		--build-arg GO_VER=${GO_VER} \
 		--build-arg GO_TAGS="${BUILD_GO_TAGS}" \
 		--build-arg GO_IMAGE=${GO_IMAGE} \
+		--build-arg LIBOQS_IMAGE=${LIBOQS_IMAGE} \
 		--build-arg GO_LDFLAGS="${DOCKER_GO_LDFLAGS}" \
 		--build-arg UBUNTU_VER=${UBUNTU_VER} \
 		--build-arg TARGETARCH=$(ARCH) \
