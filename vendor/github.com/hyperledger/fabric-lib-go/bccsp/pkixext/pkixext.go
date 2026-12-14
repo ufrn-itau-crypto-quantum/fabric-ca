@@ -51,10 +51,16 @@ var (
 )
 
 // Register adds s to the registry. It panics when one of the OIDs is already registered, since two
-// schemes answering for the same OID would make the dispatch depend on registration order.
+// schemes answering for the same OID would make the dispatch depend on registration order. It also
+// panics when the name is already registered, since chain verification matches schemes by name.
 func Register(s Scheme) {
 	registryMu.Lock()
 	defer registryMu.Unlock()
+	for _, prev := range schemes {
+		if prev.Name() == s.Name() {
+			panic(fmt.Sprintf("pkixext: name %s registered twice", s.Name()))
+		}
+	}
 	for _, oid := range s.OIDs() {
 		if prev, ok := byOID[oid.String()]; ok {
 			panic(fmt.Sprintf("pkixext: OID %s registered by both %s and %s", oid, prev.Name(), s.Name()))
@@ -92,7 +98,7 @@ type subjectPublicKeyInfo struct {
 
 func schemeOfSPKI(spki []byte) (Scheme, bool) {
 	var info subjectPublicKeyInfo
-	if _, err := asn1.Unmarshal(spki, &info); err != nil {
+	if rest, err := asn1.Unmarshal(spki, &info); err != nil || len(rest) != 0 {
 		return nil, false
 	}
 	return SchemeByOID(info.Algorithm.Algorithm)

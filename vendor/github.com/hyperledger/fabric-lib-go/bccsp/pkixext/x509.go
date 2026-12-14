@@ -142,14 +142,22 @@ type VerifyOptions struct {
 	KeyUsages     []x509.ExtKeyUsage
 }
 
-const maxChainLength = 10
+const (
+	maxChainLength          = 10
+	maxChainSignatureChecks = 100
+)
+
+var errSignatureCheckLimit = errors.New("Signature check limit reached while building the certificate chain")
 
 // VerifyChain verifies the chain of cert like x509.Certificate.Verify, with every link signed either
 // by a crypto/x509 algorithm or by a registered scheme. The verifier of each link is chosen by the
 // signature OID of that link, so chains mixing schemes are accepted.
 //
 // It applies the crypto/x509 rules: validity, issuer BasicConstraints and KeyUsage, MaxPathLen,
-// ExtKeyUsage and unknown critical extensions. Chains with name constraints are rejected.
+// ExtKeyUsage and unknown critical extensions. Chains with name constraints are rejected. Like
+// crypto/x509, the search tries first the issuers whose SubjectKeyId matches the AuthorityKeyId,
+// skips a certificate with the subject and key of one already in the path, and stops after 100
+// signature checks.
 func VerifyChain(cert *x509.Certificate, opts VerifyOptions) ([][]*x509.Certificate, error) {
 	if cert == nil {
 		return nil, errors.New("Certificate is required")
@@ -177,7 +185,8 @@ func VerifyChain(cert *x509.Certificate, opts VerifyOptions) ([][]*x509.Certific
 		}
 	}
 	if len(chains) == 0 {
-		chains, lastErr = buildChains([]*x509.Certificate{cert}, opts, now)
+		var sigChecks int
+		chains, lastErr = buildChains([]*x509.Certificate{cert}, opts, now, &sigChecks)
 	}
 
 	var valid [][]*x509.Certificate
@@ -192,21 +201,27 @@ func VerifyChain(cert *x509.Certificate, opts VerifyOptions) ([][]*x509.Certific
 	if len(chains) > 0 {
 		return nil, errors.New("Certificate specifies an incompatible key usage")
 	}
+	if errors.Is(lastErr, errSignatureCheckLimit) {
+		return nil, lastErr
+	}
 	if lastErr != nil {
 		return nil, errors.WithMessage(lastErr, "Certificate signed by unknown authority")
 	}
 	return nil, errors.New("Certificate signed by unknown authority")
 }
 
-func buildChains(chain []*x509.Certificate, opts VerifyOptions, now time.Time) ([][]*x509.Certificate, error) {
+func buildChains(chain []*x509.Certificate, opts VerifyOptions, now time.Time, sigChecks *int) ([][]*x509.Certificate, error) {
 	child := chain[len(chain)-1]
 	var chains [][]*x509.Certificate
 	var lastErr error
-	for _, root := range opts.Roots {
-		if !bytes.Equal(root.RawSubject, child.RawIssuer) {
+	for _, root := range orderCandidates(child, opts.Roots) {
+		if !bytes.Equal(root.RawSubject, child.RawIssuer) || alreadyInChain(root, chain) {
 			continue
 		}
-		if err := checkIssuer(child, root, chain, now, true); err != nil {
+		if *sigChecks++; *sigChecks > maxChainSignatureChecks {
+			return chains, errSignatureCheckLimit
+		}
+		if err := checkIssuer(child, root, chain, now); err != nil {
 			lastErr = err
 			continue
 		}
@@ -215,21 +230,66 @@ func buildChains(chain []*x509.Certificate, opts VerifyOptions, now time.Time) (
 	if len(chain)+1 >= maxChainLength {
 		return chains, lastErr
 	}
-	for _, intermediate := range opts.Intermediates {
-		if !bytes.Equal(intermediate.RawSubject, child.RawIssuer) || slices.ContainsFunc(chain, intermediate.Equal) {
+	for _, intermediate := range orderCandidates(child, opts.Intermediates) {
+		if !bytes.Equal(intermediate.RawSubject, child.RawIssuer) || alreadyInChain(intermediate, chain) {
 			continue
 		}
-		if err := checkIssuer(child, intermediate, chain, now, false); err != nil {
+		if *sigChecks++; *sigChecks > maxChainSignatureChecks {
+			return chains, errSignatureCheckLimit
+		}
+		if err := checkIssuer(child, intermediate, chain, now); err != nil {
 			lastErr = err
 			continue
 		}
-		longer, err := buildChains(append(slices.Clone(chain), intermediate), opts, now)
+		longer, err := buildChains(append(slices.Clone(chain), intermediate), opts, now, sigChecks)
+		chains = append(chains, longer...)
+		if errors.Is(err, errSignatureCheckLimit) {
+			return chains, err
+		}
 		if err != nil {
 			lastErr = err
 		}
-		chains = append(chains, longer...)
 	}
 	return chains, lastErr
+}
+
+// orderCandidates returns the candidates whose SubjectKeyId matches the AuthorityKeyId of child
+// first, then those where only one of the two is present, then the others, as in crypto/x509.
+func orderCandidates(child *x509.Certificate, candidates []*x509.Certificate) []*x509.Certificate {
+	var matching, oneKeyID, mismatching []*x509.Certificate
+	for _, c := range candidates {
+		switch {
+		case bytes.Equal(c.SubjectKeyId, child.AuthorityKeyId):
+			matching = append(matching, c)
+		case len(c.SubjectKeyId) == 0 || len(child.AuthorityKeyId) == 0:
+			oneKeyID = append(oneKeyID, c)
+		default:
+			mismatching = append(mismatching, c)
+		}
+	}
+	return slices.Concat(matching, oneKeyID, mismatching)
+}
+
+// alreadyInChain reports whether chain has a certificate with the subject, the public key and the
+// SubjectAltName extension of candidate, as in crypto/x509.
+func alreadyInChain(candidate *x509.Certificate, chain []*x509.Certificate) bool {
+	candidateSAN := subjectAltName(candidate)
+	return slices.ContainsFunc(chain, func(cert *x509.Certificate) bool {
+		return bytes.Equal(cert.RawSubject, candidate.RawSubject) &&
+			bytes.Equal(cert.RawSubjectPublicKeyInfo, candidate.RawSubjectPublicKeyInfo) &&
+			bytes.Equal(subjectAltName(cert), candidateSAN)
+	})
+}
+
+var oidExtensionSubjectAltName = asn1.ObjectIdentifier{2, 5, 29, 17}
+
+func subjectAltName(cert *x509.Certificate) []byte {
+	for _, ext := range cert.Extensions {
+		if ext.Id.Equal(oidExtensionSubjectAltName) {
+			return ext.Value
+		}
+	}
+	return nil
 }
 
 func checkCertificate(cert *x509.Certificate, now time.Time) error {
@@ -243,8 +303,8 @@ func checkCertificate(cert *x509.Certificate, now time.Time) error {
 }
 
 // checkIssuer applies the CA rules to issuer and verifies the signature of child. MaxPathLen counts
-// the intermediates below the issuer and does not apply to a root.
-func checkIssuer(child, issuer *x509.Certificate, chain []*x509.Certificate, now time.Time, isRoot bool) error {
+// the intermediates below the issuer, a root included, as in crypto/x509.
+func checkIssuer(child, issuer *x509.Certificate, chain []*x509.Certificate, now time.Time) error {
 	if err := checkCertificate(issuer, now); err != nil {
 		return err
 	}
@@ -254,7 +314,7 @@ func checkIssuer(child, issuer *x509.Certificate, chain []*x509.Certificate, now
 	if issuer.KeyUsage != 0 && issuer.KeyUsage&x509.KeyUsageCertSign == 0 {
 		return errors.Errorf("Issuer '%s' is not allowed to sign certificates", issuer.Subject.CommonName)
 	}
-	if !isRoot && issuer.MaxPathLen >= 0 && len(chain)-1 > issuer.MaxPathLen {
+	if issuer.MaxPathLen >= 0 && len(chain)-1 > issuer.MaxPathLen {
 		return errors.Errorf("Issuer '%s' allows at most %d intermediate certificates below it", issuer.Subject.CommonName, issuer.MaxPathLen)
 	}
 	if hasNameConstraints(issuer) {
@@ -263,9 +323,9 @@ func checkIssuer(child, issuer *x509.Certificate, chain []*x509.Certificate, now
 
 	s, ok := signatureScheme(child)
 	if !ok {
-		return issuer.CheckSignature(child.SignatureAlgorithm, child.RawTBSCertificate, child.Signature)
+		return child.CheckSignatureFrom(issuer)
 	}
-	if keyScheme, ok := schemeOfSPKI(issuer.RawSubjectPublicKeyInfo); !ok || keyScheme != s {
+	if keyScheme, ok := schemeOfSPKI(issuer.RawSubjectPublicKeyInfo); !ok || keyScheme.Name() != s.Name() {
 		return errors.Errorf("Certificate '%s' has a %s signature but the key of issuer '%s' is not %s",
 			child.Subject.CommonName, s.Name(), issuer.Subject.CommonName, s.Name())
 	}
@@ -276,11 +336,14 @@ func checkIssuer(child, issuer *x509.Certificate, chain []*x509.Certificate, now
 	return CheckCertificateSignature(child, issuerPub)
 }
 
+var oidExtensionNameConstraints = asn1.ObjectIdentifier{2, 5, 29, 30}
+
+// hasNameConstraints reports whether cert has the NameConstraints extension, whatever name types it
+// holds, as in crypto/x509.
 func hasNameConstraints(cert *x509.Certificate) bool {
-	return len(cert.PermittedDNSDomains) > 0 || len(cert.ExcludedDNSDomains) > 0 ||
-		len(cert.PermittedIPRanges) > 0 || len(cert.ExcludedIPRanges) > 0 ||
-		len(cert.PermittedEmailAddresses) > 0 || len(cert.ExcludedEmailAddresses) > 0 ||
-		len(cert.PermittedURIDomains) > 0 || len(cert.ExcludedURIDomains) > 0
+	return slices.ContainsFunc(cert.Extensions, func(ext pkix.Extension) bool {
+		return ext.Id.Equal(oidExtensionNameConstraints)
+	})
 }
 
 // checkChainForKeyUsage narrows the requested usages at every certificate with ExtKeyUsage and
