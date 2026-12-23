@@ -13,6 +13,7 @@ import (
 
 	"github.com/hyperledger/fabric-lib-go/bccsp"
 	"github.com/hyperledger/fabric-lib-go/bccsp/composite"
+	"github.com/hyperledger/fabric-lib-go/bccsp/falcon"
 	"github.com/hyperledger/fabric-lib-go/bccsp/slhdsa"
 	"github.com/pkg/errors"
 )
@@ -55,6 +56,8 @@ func New(csp bccsp.BCCSP, key bccsp.Key) (crypto.Signer, error) {
 			pk = compositePK
 		} else if slhdsaPK, slhdsaErr := slhdsa.ParsePKIXPublicKey(raw); slhdsaErr == nil {
 			pk = slhdsaPK
+		} else if falconPK, falconErr := falcon.ParsePKIXPublicKey(raw); falconErr == nil {
+			pk = falconPK
 		} else {
 			return nil, errors.Wrap(err, "failed marshalling der to public key")
 		}
